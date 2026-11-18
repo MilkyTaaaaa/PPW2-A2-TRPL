@@ -1,75 +1,114 @@
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Data Buku</title>
-</head>
-<body>
-    <h1>Data Buku</h1>
 
-    @if (session('success'))
-        <div role="alert" style="padding: 10px; margin-bottom: 12px; color: #155724; background: #d4edda; border: 1px solid #c3e6cb;">
-            {{ session('success') }}
+@extends('layouts.master')
+
+@section('content')
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+        <div>
+            <h2 class="fw-bold mb-1">Data Buku</h2>
+            <p class="text-muted mb-0">Kelola data buku yang tersimpan.</p>
         </div>
-    @endif
 
-    @if ($errors->any())
-        <div role="alert" style="padding: 10px; margin-bottom: 12px; color: #721c24; background: #f8d7da; border: 1px solid #f5c6cb;">
-            <strong>Data belum dapat diproses:</strong>
-            <ul>
-                @foreach ($errors->all() as $error)
-                    <li>{{ $error }}</li>
-                @endforeach
-            </ul>
-        </div>
-    @endif
-
-    <form action="{{ route('buku.search') }}" method="GET" style="margin-bottom: 16px;">
-        <label for="keyword">Cari judul atau penulis:</label>
-        <input type="search" name="keyword" id="keyword" placeholder="Masukkan kata kunci">
-        <button type="submit">Cari</button>
-    </form>
-
-    <p><a href="{{ route('buku.create') }}">Tambah Buku</a></p>
-
-    <table border="1" cellpadding="8" cellspacing="0">
-        <thead>
-            <tr>
-                <th>No</th>
-                <th>Judul Buku</th>
-                <th>Penulis</th>
-                <th>Harga</th>
-                <th>Tanggal Terbit</th>
-                <th>Aksi</th>
-            </tr>
-        </thead>
-        <tbody>
-            @forelse ($data_buku as $buku)
-                <tr>
-                    <td>{{ $data_buku->firstItem() + $loop->index }}</td>
-                    <td>{{ $buku->judul }}</td>
-                    <td>{{ $buku->penulis }}</td>
-                    <td>Rp {{ number_format($buku->harga, 0, ',', '.') }}</td>
-                    <td>{{ $buku->tgl_terbit?->format('d/m/Y') }}</td>
-                    <td>
-                        <a href="{{ route('buku.edit', $buku->id) }}">Edit</a>
-                        <form action="{{ route('buku.destroy', $buku->id) }}" method="POST" style="display:inline;"
-                              onsubmit="return confirm('Yakin ingin menghapus data buku ini?')">
-                            @csrf
-                            @method('DELETE')
-                            <button type="submit">Hapus</button>
-                        </form>
-                    </td>
-                </tr>
-            @empty
-                <tr><td colspan="6">Belum ada data buku.</td></tr>
-            @endforelse
-        </tbody>
-    </table>
-
-    <div style="margin-top: 16px;">
-        {{ $data_buku->links() }}
+        <a href="{{ route('buku.create') }}" class="btn btn-primary">
+            + Tambah Buku
+        </a>
     </div>
-</body>
-</html>
+
+    @if(Session::has('pesan'))
+        <div class="alert alert-success alert-dismissible fade show" role="alert">
+            {{ Session::get('pesan') }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert"
+                    aria-label="Tutup"></button>
+        </div>
+    @endif
+
+    <div class="card border-0 shadow-sm">
+        <div class="card-body">
+            <form action="{{ route('buku.search') }}" method="get"
+                  class="row g-2 mb-4">
+                <div class="col-md-6 col-lg-4 ms-md-auto">
+                    <input type="text" name="kata" class="form-control"
+                           placeholder="Cari judul atau penulis...">
+                </div>
+                <div class="col-auto">
+                    <button type="submit" class="btn btn-outline-primary">
+                        Cari
+                    </button>
+                </div>
+            </form>
+
+            <div class="table-responsive">
+                <table class="table table-striped table-hover table-bordered align-middle mb-0">
+                    <thead class="table-primary">
+                        <tr>
+                            <th class="text-center" style="width: 60px;">No</th>
+                            <th>Cover</th>
+                            <th>Judul Buku</th>
+                            <th>Penulis</th>
+                            <th>Harga</th>
+                            <th>Tanggal Terbit</th>
+                            <th class="text-center" style="min-width: 150px;">Aksi</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @forelse($data_buku as $buku)
+                        <tr>
+                            <td class="text-center">{{ ++$no }}</td>
+
+                            <td class="text-center">
+                                @if ($buku->cover)
+                                    <img src="{{ asset('storage/' . $buku->cover) }}"
+                                        alt="Cover {{ $buku->judul }}"
+                                        class="img-thumbnail"
+                                        style="width: 60px; height: 80px; object-fit: cover;">
+                                @else
+                                    <span class="text-muted">Belum ada</span>
+                                @endif
+                            </td>
+
+                            <td>{{ $buku->judul }}</td>        <td>{{ $buku->penulis }}</td>
+                                <td class="text-nowrap">
+                                    {{ 'Rp ' . number_format($buku->harga, 0, ',', '.') }}
+                                </td>
+                                <td class="text-nowrap">
+                                    {{ $buku->tgl_terbit->format('d/m/Y') }}
+                                </td>
+                                <td class="text-center text-nowrap">
+                                    <a href="{{ route('buku.edit', $buku->id) }}"
+                                       class="btn btn-warning btn-sm">
+                                        Edit
+                                    </a>
+
+                                    <form action="{{ route('buku.destroy', $buku->id) }}"
+                                          method="post" class="d-inline"
+                                          onsubmit="return confirm('Yakin mau dihapus?')">
+                                        @csrf
+                                        @method('DELETE')
+                                        <button type="submit" class="btn btn-danger btn-sm">
+                                            Hapus
+                                        </button>
+                                    </form>
+                                </td>
+                            </tr>
+                        @empty
+                            <tr>
+                                <td colspan="6" class="text-center text-muted py-4">
+                                    Belum ada data buku.
+                                </td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mt-3">
+                <span class="text-muted">
+                    Jumlah Buku: <strong>{{ $jumlah_buku }}</strong>
+                </span>
+
+                <div>
+                    {{ $data_buku->links() }}
+                </div>
+            </div>
+        </div>
+    </div>
+@endsection
