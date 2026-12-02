@@ -3,6 +3,13 @@
 @section('title', 'Login | Perpustakaan')
 
 @section('content')
+
+@if (session('error'))
+    <div class="alert alert-danger">
+        {{ session('error') }}
+    </div>
+@endif
+
 <div class="row justify-content-center">
     <div class="col-md-6 col-lg-5">
         <div class="card shadow-sm">
@@ -75,6 +82,17 @@
                         Login
                     </button>
                 </form>
+
+                <hr>
+
+                <div class="text-center">
+                    <p class="text-muted">Atau masuk menggunakan</p>
+
+                    <a href="{{ route('google.redirect') }}"
+                    class="btn btn-outline-dark btn-block">
+                        Login dengan Google
+                    </a>
+                </div>
 
                 <hr>
 

@@ -22,7 +22,14 @@ class User extends Authenticatable
         'email',
         'password',
         'level',
+        'google_id',
+        'avatar',
     ];
+
+    public function isAdmin(): bool
+    {
+        return $this->level === 'admin';
+    }
 
     /**
      * The attributes that should be hidden for serialization.

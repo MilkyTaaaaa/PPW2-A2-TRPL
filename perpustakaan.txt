@@ -247,6 +247,29 @@ class VerificationController extends Controller
 }
 
 
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Http\Controllers\AuthController.php ====================
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+class AuthController extends Controller
+{
+    public function logout(Request $request)
+    {
+        Auth::logout();
+
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+
+        return redirect()->route('login')
+            ->with('success', 'Anda berhasil logout.');
+    }
+}
+
+
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Http\Controllers\BukuController.php ====================
 <?php
 
@@ -255,6 +278,10 @@ namespace App\Http\Controllers;
 use App\Models\Buku;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use App\Mail\BookAddedMail;
+use Illuminate\Support\Facades\Mail;
+use App\Notifications\NewBookNotification;
+use App\Models\User;
 
 class BukuController extends Controller
 {
@@ -287,24 +314,46 @@ class BukuController extends Controller
         return view('buku.create');
     }
 
+
     public function store(Request $request)
     {
-        // Pesan error otomatis berbahasa Indonesia dari lang/en/validation.php
         $validated = $request->validate([
             'judul'      => 'required|string|max:255',
             'penulis'    => 'required|string|max:30',
             'harga'      => 'required|numeric',
             'tgl_terbit' => 'required|date',
-            'cover'      => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048', // Validasi untuk file gambar
+            'cover'      => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
         ]);
+
         if ($request->hasFile('cover')) {
-            $validated['cover'] = $request->file('cover')->store('covers', 'public'); // Simpan file gambar ke folder 'covers' di storage/app/public
+            $validated['cover'] = $request->file('cover')
+                ->store('covers', 'public');
         }
 
-        Buku::create($validated);
+        // Simpan data buku
+        $buku = Buku::create($validated);
 
-        return redirect('/buku')->with('pesan', 'Data Buku Berhasil di Simpan');
+        // Kirim email kepada pengguna yang menambahkan buku
+        $user = $request->user();
+
+        Mail::to($user->email)->queue(
+            new BookAddedMail($buku, $user)
+        );
+
+        // Kirim notifikasi ke Admin
+        $admin = User::where('level', 'admin')->first();
+
+        if ($admin) {
+            $admin->notify(
+                (new NewBookNotification($buku, $user))
+                    ->delay(now()->addSeconds(15)) // Menunda pengiriman notifikasi selama 5 detik
+            );
+        }
+
+        return redirect('/buku')->with('pesan',
+            'Data Buku Berhasil di Simpan');
     }
+
 
     public function edit($id)
     {
@@ -373,6 +422,118 @@ abstract class Controller
 }
 
 
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Http\Controllers\GoogleController.php ====================
+<?php
+
+namespace App\Http\Controllers;
+use App\Jobs\KirimEmailSelamatDatang;
+use App\Models\User;
+use App\Notifications\UserBaruNotification;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
+use Laravel\Socialite\Facades\Socialite;
+use App\Mail\LoginBaruMail;
+use Illuminate\Support\Facades\Mail;
+
+class GoogleController extends Controller
+{
+
+    public function redirect()
+    {
+        /** @var \Laravel\Socialite\Two\AbstractProvider $google */
+        $google = Socialite::driver('google');
+
+        return $google
+            ->with(['hd' => 'mail.ugm.ac.id'])
+            ->redirect();
+    }
+    public function callback(Request $request)
+    {
+        try {
+            $googleUser = Socialite::driver('google')->user();
+            if (!str_ends_with($googleUser->getEmail(), '@mail.ugm.ac.id')) {
+            return redirect()->route('login')
+                ->with('error', 'Login hanya diperbolehkan menggunakan email UGM.');
+        }
+
+        } catch (\Throwable $e) {
+            Log::error('Google OAuth Callback Error', [
+                'message' => $e->getMessage(),
+                'exception' => get_class($e),
+            ]);
+
+            return redirect()->route('login')
+                ->with('error', 'Login Google gagal: ' . $e->getMessage());
+        }
+
+        try {
+            $user = User::where('google_id', $googleUser->getId())
+                ->orWhere('email', $googleUser->getEmail())
+                ->first();
+
+            $userBaru = false;
+
+            if (!$user) {
+                $user = User::create([
+                    'name' => $googleUser->getName(),
+                    'email' => $googleUser->getEmail(),
+                    'google_id' => $googleUser->getId(),
+                    'avatar' => $googleUser->getAvatar(),
+                    'email_verified_at' => now(),
+                    'level' => 'user',
+                ]);
+
+                $userBaru = true;
+
+            } else {
+                $user->update([
+                    'google_id' => $googleUser->getId(),
+                    'avatar' => $googleUser->getAvatar(),
+                ]);
+            }
+
+            Auth::login($user, true);
+
+            $request->session()->regenerate();
+
+            Mail::to($user->email)->queue(
+                new LoginBaruMail(
+                    $user->name,
+                    now()->format('d-m-Y H:i:s'),
+                    $request->ip()
+                )
+            );
+
+            if ($userBaru) {
+                KirimEmailSelamatDatang::dispatch($user);
+
+                $admin = User::where('level', 'admin')->first();
+
+                if ($admin) {
+                    $admin->notify(
+                        new UserBaruNotification($user))
+                            ->delay(now()->addSeconds(15)
+                    );
+                }
+            }
+
+            return redirect()->intended(route('buku.index'))
+                ->with('success', 'Selamat datang, ' . $user->name . '!');
+
+        } catch (\Throwable $e) {
+            Log::error('Google User Processing Error', [
+                'message' => $e->getMessage(),
+                'exception' => get_class($e),
+            ]);
+
+            return redirect()->route('login')
+                ->with('error', 'Gagal memproses akun Google: ' . $e->getMessage());
+        }
+    }
+}
+
+
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Http\Controllers\HomeController.php ====================
 <?php
 
@@ -400,88 +561,6 @@ class HomeController extends Controller
     public function index()
     {
         return view('home');
-    }
-}
-
-
-==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Http\Controllers\MencobaController.php ====================
-<?php
-
-namespace App\Http\Controllers;
-
-use Illuminate\Http\Request;
-
-class MencobaController extends Controller
-{
-    public function boomesport()
-    {
-        return view('boom');
-    }
-}
-
-
-==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Http\Controllers\PenilaianController.php ====================
-<?php
-
-namespace App\Http\Controllers;
-
-use App\Models\Penilaian;
-use Illuminate\Http\Request;
-
-class PenilaianController extends Controller
-{
-    public function index(Request $request)
-    {
-        // Mengambil daftar jabatan untuk dropdown
-        $jabatan = Penilaian::select('jabatan')
-            ->distinct()
-            ->orderBy('jabatan')
-            ->pluck('jabatan');
-
-        // Query dasar
-        $query = Penilaian::query();
-
-        // Filter berdasarkan jabatan
-        if ($request->filled('jabatan')) {
-            $query->where('jabatan', $request->jabatan);
-        }
-
-        // Pencarian berdasarkan nama aparatur
-        if ($request->filled('search')) {
-            $query->where(
-                'nama_aparatur',
-                'like',
-                '%' . $request->search . '%'
-            );
-        }
-
-        if (!$request->filled('jabatan') && !$request->filled('search')) {
-            $data_penilaian = $query
-                ->orderByDesc('id')
-                //->take(5)
-                ->get();
-        } else {
-            $data_penilaian = $query
-                ->orderByDesc('id')
-                ->get();
-        }
-
-        // Statistik
-        $totalPenilaian = Penilaian::count();
-        $totalNilai = Penilaian::sum('nilai');
-        $nilaiTertinggi = Penilaian::max('nilai');
-        $nilaiTerendah = Penilaian::min('nilai');
-        $rataRataNilai = Penilaian::avg('nilai');
-
-        return view('simonika.penilaian', compact(
-            'data_penilaian',
-            'jabatan',
-            'totalPenilaian',
-            'totalNilai',
-            'nilaiTertinggi',
-            'nilaiTerendah',
-            'rataRataNilai'
-        ));
     }
 }
 
@@ -580,6 +659,170 @@ class Admin
 }
 
 
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Jobs\KirimEmailSelamatDatang.php ====================
+<?php
+
+namespace App\Jobs;
+
+use App\Mail\SelamatDatangMail;
+use App\Models\User;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Mail;
+
+class KirimEmailSelamatDatang implements ShouldQueue
+{
+    use Queueable;
+
+    public $tries = 3;
+
+    public function __construct(public User $user)
+    {
+    }
+
+    public function handle(): void
+    {
+        Mail::to($this->user->email)
+            ->send(new SelamatDatangMail($this->user));
+    }
+}
+
+
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Mail\BookAddedMail.php ====================
+<?php
+
+namespace App\Mail;
+
+use App\Models\Buku;
+use App\Models\User;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Mail\Mailable;
+use Illuminate\Mail\Mailables\Content;
+use Illuminate\Mail\Mailables\Envelope;
+use Illuminate\Queue\SerializesModels;
+
+class BookAddedMail extends Mailable implements ShouldQueue
+{
+    use Queueable, SerializesModels;
+
+    public Buku $buku;
+    public User $user;
+
+    public function __construct(Buku $buku, User $user)
+    {
+        $this->buku = $buku;
+        $this->user = $user;
+    }
+
+    public function envelope(): Envelope
+    {
+        return new Envelope(
+            subject: 'Buku Baru: ' . $this->buku->judul,
+        );
+    }
+
+    public function content(): Content
+    {
+        return new Content(
+            view: 'emails.book_added',
+            with: [
+                'buku' => $this->buku,
+                'user' => $this->user,
+            ],
+        );
+    }
+}
+
+
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Mail\LoginBaruMail.php ====================
+<?php
+
+namespace App\Mail;
+
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Mail\Mailable;
+use Illuminate\Mail\Mailables\Attachment;
+use Illuminate\Mail\Mailables\Content;
+use Illuminate\Mail\Mailables\Envelope;
+use Illuminate\Queue\SerializesModels;
+
+class LoginBaruMail extends Mailable implements ShouldQueue
+{
+    use Queueable, SerializesModels;
+
+    public function __construct(
+        public string $nama,
+        public string $waktuLogin,
+        public string $ip
+    ) {}
+
+    public function envelope(): Envelope
+    {
+        return new Envelope(
+            subject: 'Notifikasi Login Baru - Perpustakaan',
+        );
+    }
+
+    public function content(): Content
+    {
+        return new Content(
+            view: 'emails.login-baru',
+        );
+    }
+
+    public function attachments(): array
+    {
+        return [];
+    }
+}
+
+
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Mail\SelamatDatangMail.php ====================
+<?php
+
+namespace App\Mail;
+
+use App\Models\User;
+use Illuminate\Bus\Queueable;
+use Illuminate\Mail\Mailable;
+use Illuminate\Mail\Mailables\Content;
+use Illuminate\Mail\Mailables\Envelope;
+use Illuminate\Queue\SerializesModels;
+
+class SelamatDatangMail extends Mailable
+{
+    use Queueable, SerializesModels;
+
+    public function __construct(public User $user)
+    {
+    }
+
+    public function envelope(): Envelope
+    {
+        return new Envelope(
+            subject: 'Selamat Datang di Perpustakaan',
+        );
+    }
+
+    public function content(): Content
+    {
+        return new Content(
+            markdown: 'emails.selamat-datang',
+            with: [
+                'user' => $this->user,
+            ],
+        );
+    }
+
+    public function attachments(): array
+    {
+        return [];
+    }
+}
+
+
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Models\Buku.php ====================
 <?php
 
@@ -609,24 +852,6 @@ class Buku extends Model
 }
 
 
-==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Models\Penilaian.php ====================
-<?php
-
-namespace App\Models;
-
-use Illuminate\Database\Eloquent\Model;
-
-class Penilaian extends Model
-{
-    protected $fillable = [
-        'nama_aparatur',
-        'jabatan',
-        'nilai',
-        'keterangan',
-    ];
-}
-
-
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Models\User.php ====================
 <?php
 
@@ -652,7 +877,14 @@ class User extends Authenticatable
         'email',
         'password',
         'level',
+        'google_id',
+        'avatar',
     ];
+
+    public function isAdmin(): bool
+    {
+        return $this->level === 'admin';
+    }
 
     /**
      * The attributes that should be hidden for serialization.
@@ -674,6 +906,109 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+        ];
+    }
+}
+
+
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Notifications\NewBookNotification.php ====================
+<?php
+
+namespace App\Notifications;
+
+use App\Models\Buku;
+use App\Models\User;
+use Illuminate\Bus\Queueable;
+use Illuminate\Notifications\Messages\MailMessage;
+use Illuminate\Notifications\Notification;
+use Illuminate\Contracts\Queue\ShouldQueue;
+
+class NewBookNotification extends Notification implements ShouldQueue
+{
+    use Queueable;
+
+    public $buku;
+    public $user;
+
+    public function __construct(Buku $buku, User $user)
+    {
+        $this->buku = $buku;
+        $this->user = $user;
+    }
+
+    public function via(object $notifiable): array
+    {
+        return ['mail'];
+    }
+
+    public function toMail(object $notifiable): MailMessage
+    {
+        return (new MailMessage)
+            ->subject('Buku Baru Ditambahkan')
+            ->greeting('Halo Admin!')
+            ->line('Ada buku baru yang telah ditambahkan ke perpustakaan.')
+            ->line('Judul: ' . $this->buku->judul)
+            ->line('Penulis: ' . $this->buku->penulis)
+            ->line('Ditambahkan oleh: ' . $this->user->name)
+            ->action('Lihat Daftar Buku', url('/buku'))
+            ->line('Silakan periksa data buku tersebut.');
+    }
+
+    public function toArray(object $notifiable): array
+    {
+        return [
+            'buku_id' => $this->buku->id,
+            'judul' => $this->buku->judul,
+            'penulis' => $this->buku->penulis,
+            'user' => $this->user->name,
+        ];
+    }
+}
+
+
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\app\Notifications\UserBaruNotification.php ====================
+<?php
+
+namespace App\Notifications;
+
+use App\Models\User;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Notifications\Messages\MailMessage;
+use Illuminate\Notifications\Notification;
+
+class UserBaruNotification extends Notification implements ShouldQueue
+{
+    use Queueable;
+
+    public function __construct(public User $userBaru)
+    {
+    }
+
+    public function via(object $notifiable): array
+    {
+        return ['database'];
+    }
+
+    public function toMail(object $notifiable): MailMessage
+    {
+        return (new MailMessage)
+            ->subject('Pengguna Baru Mendaftar')
+            ->greeting('Halo Admin!')
+            ->line('Ada pengguna baru yang mendaftar menggunakan akun Google.')
+            ->line('Nama: ' . $this->userBaru->name)
+            ->line('Email: ' . $this->userBaru->email)
+            ->action('Lihat Daftar Buku', url('/buku'))
+            ->line('Silakan periksa informasi pengguna tersebut.');
+    }
+
+    public function toArray(object $notifiable): array
+    {
+        return [
+            'user_id' => $this->userBaru->id,
+            'nama' => $this->userBaru->name,
+            'email' => $this->userBaru->email,
+            'pesan' => 'Pengguna baru mendaftar: ' . $this->userBaru->name,
         ];
     }
 }
@@ -723,6 +1058,17 @@ class AppServiceProvider extends ServiceProvider
     'providers' => 
     array (
       0 => 'Laravel\\Sail\\SailServiceProvider',
+    ),
+  ),
+  'laravel/socialite' => 
+  array (
+    'aliases' => 
+    array (
+      'Socialite' => 'Laravel\\Socialite\\Facades\\Socialite',
+    ),
+    'providers' => 
+    array (
+      0 => 'Laravel\\Socialite\\SocialiteServiceProvider',
     ),
   ),
   'laravel/tinker' => 
@@ -792,12 +1138,13 @@ class AppServiceProvider extends ServiceProvider
     22 => 'Illuminate\\View\\ViewServiceProvider',
     23 => 'Laravel\\Pail\\PailServiceProvider',
     24 => 'Laravel\\Sail\\SailServiceProvider',
-    25 => 'Laravel\\Tinker\\TinkerServiceProvider',
-    26 => 'Laravel\\Ui\\UiServiceProvider',
-    27 => 'Carbon\\Laravel\\ServiceProvider',
-    28 => 'NunoMaduro\\Collision\\Adapters\\Laravel\\CollisionServiceProvider',
-    29 => 'Termwind\\Laravel\\TermwindServiceProvider',
-    30 => 'App\\Providers\\AppServiceProvider',
+    25 => 'Laravel\\Socialite\\SocialiteServiceProvider',
+    26 => 'Laravel\\Tinker\\TinkerServiceProvider',
+    27 => 'Laravel\\Ui\\UiServiceProvider',
+    28 => 'Carbon\\Laravel\\ServiceProvider',
+    29 => 'NunoMaduro\\Collision\\Adapters\\Laravel\\CollisionServiceProvider',
+    30 => 'Termwind\\Laravel\\TermwindServiceProvider',
+    31 => 'App\\Providers\\AppServiceProvider',
   ),
   'eager' => 
   array (
@@ -976,6 +1323,7 @@ class AppServiceProvider extends ServiceProvider
     'Illuminate\\Contracts\\Validation\\UncompromisedVerifier' => 'Illuminate\\Validation\\ValidationServiceProvider',
     'Laravel\\Sail\\Console\\InstallCommand' => 'Laravel\\Sail\\SailServiceProvider',
     'Laravel\\Sail\\Console\\PublishCommand' => 'Laravel\\Sail\\SailServiceProvider',
+    'Laravel\\Socialite\\Contracts\\Factory' => 'Laravel\\Socialite\\SocialiteServiceProvider',
     'command.tinker' => 'Laravel\\Tinker\\TinkerServiceProvider',
   ),
   'when' => 
@@ -1020,6 +1368,9 @@ class AppServiceProvider extends ServiceProvider
     array (
     ),
     'Laravel\\Sail\\SailServiceProvider' => 
+    array (
+    ),
+    'Laravel\\Socialite\\SocialiteServiceProvider' => 
     array (
     ),
     'Laravel\\Tinker\\TinkerServiceProvider' => 
@@ -2049,19 +2400,15 @@ return [
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\config\services.php ====================
 <?php
 
+
+
 return [
 
-    /*
-    |--------------------------------------------------------------------------
-    | Third Party Services
-    |--------------------------------------------------------------------------
-    |
-    | This file is for storing the credentials for third party services such
-    | as Mailgun, Postmark, AWS and more. This file provides the de facto
-    | location for this type of information, allowing packages to have
-    | a conventional file to locate the various service credentials.
-    |
-    */
+    'google' => [
+        'client_id' => env('GOOGLE_CLIENT_ID'),
+        'client_secret' => env('GOOGLE_CLIENT_SECRET'),
+        'redirect' => env('GOOGLE_REDIRECT_URI'),
+    ],
 
     'postmark' => [
         'token' => env('POSTMARK_TOKEN'),
@@ -2504,66 +2851,6 @@ return new class extends Migration
 };
 
 
-==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\database\migrations\2026_09_16_072452_create_perumahan.php ====================
-<?php
-
-use Illuminate\Database\Migrations\Migration;
-use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\Schema;
-
-return new class extends Migration
-{
-    /**
-     * Run the migrations.
-     */
-    public function up(): void
-    {
-        Schema::create('perumahan', function (Blueprint $table) {
-            $table->increments('id_perumahan');
-            $table->integer('luas_perumahan');
-            $table->integer('harga_perumahan');
-            $table->timestamps();
-        });
-    }
-
-    /**
-     * Reverse the migrations.
-     */
-    public function down(): void
-    {
-        Schema::dropIfExists('perumahan');
-    }
-};
-
-
-==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\database\migrations\2026_09_16_144258_create_penilaians_table.php ====================
-<?php
-
-use Illuminate\Database\Migrations\Migration;
-use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\Schema;
-
-return new class extends Migration
-{
-    public function up(): void
-    {
-        Schema::create('penilaians', function (Blueprint $table) {
-            $table->id();
-            $table->string('nama_aparatur');
-            $table->string('jabatan');
-            $table->integer('nilai');
-            $table->string('keterangan');
-            $table->timestamps();
-        });
-    }
-
-    public function down(): void
-    {
-        Schema::dropIfExists('penilaians');
-    }
-};
-
-
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\database\migrations\2026_09_22_131216_create_books_table.php ====================
 <?php
 
@@ -2647,6 +2934,69 @@ return new class extends Migration
 };
 
 
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\database\migrations\2026_11_25_073053_add_google_columns_to_users_table.php ====================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('users', function (Blueprint $table) {
+            $table->string('google_id')->nullable()->unique()->after('email');
+            $table->string('avatar')->nullable()->after('google_id');
+            $table->string('password')->nullable()->change();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::table('users', function (Blueprint $table) {
+            $table->dropUnique(['google_id']);
+            $table->dropColumn(['google_id', 'avatar']);
+            $table->string('password')->nullable(false)->change();
+        });
+    }
+};
+
+
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\database\migrations\2026_11_25_073202_create_notifications_table.php ====================
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::create('notifications', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->string('type');
+            $table->morphs('notifiable');
+            $table->text('data');
+            $table->timestamp('read_at')->nullable();
+            $table->timestamps();
+        });
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        Schema::dropIfExists('notifications');
+    }
+};
+
+
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\database\seeders\BukuSeeder.php ====================
 <?php
 
@@ -2693,38 +3043,6 @@ class DatabaseSeeder extends Seeder
             'name' => 'Test User',
             'email' => 'test@example.com',
         ]);
-    }
-}
-
-
-==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\database\seeders\PenilaianSeeder.php ====================
-<?php
-
-namespace Database\Seeders;
-
-use Illuminate\Database\Seeder;
-
-class PenilaianSeeder extends Seeder
-{
-    public function run(): void
-    {
-        for ($i = 0; $i < 20; $i++) {
-            \App\Models\Penilaian::create([
-                'nama_aparatur' => fake()->name(),
-                'jabatan' => fake()->randomElement([
-                    'Pamong', 
-                    'Dukuh', 
-                    'Lurah', 
-                    'Kapanewon'
-                    ]),
-                'nilai' => fake()->numberBetween(60, 100),
-                'keterangan' => fake()->randomElement([
-                    'Sangat Baik', 
-                    'Baik', 
-                    'Cukup'
-                    ]),
-            ]);
-        }
     }
 }
 
@@ -3082,6 +3400,13 @@ window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
 @section('title', 'Login | Perpustakaan')
 
 @section('content')
+
+@if (session('error'))
+    <div class="alert alert-danger">
+        {{ session('error') }}
+    </div>
+@endif
+
 <div class="row justify-content-center">
     <div class="col-md-6 col-lg-5">
         <div class="card shadow-sm">
@@ -3154,6 +3479,17 @@ window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
                         Login
                     </button>
                 </form>
+
+                <hr>
+
+                <div class="text-center">
+                    <p class="text-muted">Atau masuk menggunakan</p>
+
+                    <a href="{{ route('google.redirect') }}"
+                    class="btn btn-outline-dark btn-block">
+                        Login dengan Google
+                    </a>
+                </div>
 
                 <hr>
 
@@ -3769,6 +4105,69 @@ window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
 @endsection
 
 
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\resources\views\emails\book_added.blade.php ====================
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Buku Berhasil Ditambahkan</title>
+</head>
+<body>
+    <h2>Halo {{ $user->name }},</h2>
+
+    <p>Buku baru berhasil ditambahkan ke perpustakaan.</p>
+
+    <p><strong>Judul:</strong> {{ $buku->judul }}</p>
+    <p><strong>Penulis:</strong> {{ $buku->penulis }}</p>
+
+    <p>Terima kasih.</p>
+</body>
+</html>
+
+
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\resources\views\emails\login-baru.blade.php ====================
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Login Baru</title>
+</head>
+<body>
+    <h2>Login Baru Terdeteksi</h2>
+
+    <p>Halo, {{ $nama }}.</p>
+
+    <p>Akun Perpustakaan Anda baru saja digunakan untuk login.</p>
+
+    <p><strong>Waktu Login:</strong> {{ $waktuLogin }}</p>
+    <p><strong>Alamat IP:</strong> {{ $ip }}</p>
+
+    <p>Jika bukan Anda yang melakukan login, segera amankan akun Anda.</p>
+</body>
+</html>
+
+
+==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\resources\views\emails\selamat-datang.blade.php ====================
+
+@component('mail::message')
+# Halo {{ $user->name }}!
+
+Terima kasih telah mendaftar di **{{ config('app.name') }}** menggunakan akun Google.
+
+Sekarang Anda dapat menggunakan aplikasi Perpustakaan untuk mengakses koleksi buku.
+
+@component('mail::button', ['url' => url('/buku')])
+Lihat Koleksi Buku
+@endcomponent
+
+Selamat menggunakan layanan kami.
+
+Salam,
+
+**Tim Perpustakaan**
+@endcomponent
+
+
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\resources\views\layouts\app.blade.php ====================
 <!DOCTYPE html>
 <html lang="id">
@@ -3802,23 +4201,49 @@ window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
 
 
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\resources\views\layouts\header.blade.php ====================
+
 <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
     <div class="container">
         <a class="navbar-brand" href="{{ route('buku.index') }}">
             Perpustakaan
         </a>
 
-        <div class="navbar-nav">
-            <a class="nav-link" href="{{ route('buku.index') }}">
-                Buku
-            </a>
-
-            @if (Auth::check() && Auth::user()->level == 'admin')
-                <a class="nav-link" href="{{ route('users.index') }}">
-                    User
+        @if (Auth::check() && !request()->routeIs('login', 'register'))
+            <div class="navbar-nav">
+                <a class="nav-link" href="{{ route('buku.index') }}">
+                    Buku
                 </a>
-            @endif
-        </div>
+
+                @if (Auth::user()->level == 'admin')
+                    <a class="nav-link" href="{{ route('users.index') }}">
+                        User
+                    </a>
+
+                    @php
+                        $jumlahNotifikasi = Auth::user()->unreadNotifications()->count();
+                    @endphp
+
+                    <form action="{{ route('notifications.read-all') }}" method="POST" class="d-flex align-items-center">
+                        @csrf
+                        <button type="submit" class="btn btn-sm btn-outline-light ml-2">
+                            Tandai Semua Dibaca
+                            @if ($jumlahNotifikasi > 0)
+                                <span class="badge badge-danger">
+                                    {{ $jumlahNotifikasi }}
+                                </span>
+                            @endif
+                        </button>
+                    </form>
+                @endif
+            </div>
+
+            <form action="{{ route('logout') }}" method="POST">
+                @csrf
+                <button type="submit" class="btn btn-danger">
+                    Logout
+                </button>
+            </form>
+        @endif
     </div>
 </nav>
 
@@ -3849,182 +4274,6 @@ window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
         });
     </script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/4.6.2/js/bootstrap.bundle.min.js"></script>
-</body>
-</html>
-
-
-==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\resources\views\simonika\halaman.blade.php ====================
-@extends('layouts.app')
-
-@section('content')
-    <div class="container">
-        <h1>{{ $title }}</h1>
-
-        <h2>{{ $role }}</h2>
-
-        <p>
-            Selamat datang di halaman {{ $role }} SIMONIKA.
-        </p>
-    </div>
-@endsection
-
-
-==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\resources\views\simonika\penilaian.blade.php ====================
-
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>Penilaian Kinerja SIMONIKA</title>
-
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            background: #f4f6f8;
-            margin: 0;
-            padding: 40px;
-        }
-
-        .container {
-            max-width: 1000px;
-            margin: auto;
-            background: white;
-            padding: 30px;
-            border-radius: 12px;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-        }
-
-        h1 {
-            margin-top: 0;
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 20px;
-        }
-
-        th, td {
-            border: 1px solid #ddd;
-            padding: 10px;
-            text-align: left;
-        }
-
-        th {
-            background: #f1f1f1;
-        }
-    </style>
-</head>
-
-<body>
-
-<div class="container">
-
-    <h1>Penilaian Kinerja SIMONIKA</h1>
-
-    {{-- Filter Jabatan --}}
-    <form method="GET" action="{{ url('/penilaian') }}">
-
-        <select name="jabatan" onchange="this.form.submit()">
-
-            <option value="">Semua Jabatan</option>
-
-            @foreach ($jabatan as $namaJabatan)
-
-                <option value="{{ $namaJabatan }}"
-                    {{ request('jabatan') == $namaJabatan ? 'selected' : '' }}>
-                    {{ $namaJabatan }}
-                </option>
-
-            @endforeach
-
-        </select>
-
-        @if (request('search'))
-            <input
-                type="hidden"
-                name="search"
-                value="{{ request('search') }}"
-            >
-        @endif
-
-    </form>
-
-    <br>
-
-    <form method="GET" action="{{ url('/penilaian') }}">
-
-        <input
-            type="text"
-            name="search"
-            value="{{ request('search') }}"
-            placeholder="Cari nama aparatur"
-        >
-
-        @if (request('jabatan'))
-            <input
-                type="hidden"
-                name="jabatan"
-                value="{{ request('jabatan') }}"
-            >
-        @endif
-
-        <button type="submit">Cari</button>
-
-    </form>
-
-    <br>
-
-    {{-- Pesan jika data tidak ditemukan --}}
-    @if ($data_penilaian->isEmpty())
-
-        <p>Data penilaian tidak ditemukan.</p>
-
-    @else
-
-        {{-- Tabel Penilaian --}}
-        <table>
-            <thead>
-                <tr>
-                    <th>No</th>
-                    <th>Nama Aparatur</th>
-                    <th>Jabatan</th>
-                    <th>Nilai</th>
-                    <th>Keterangan</th>
-                </tr>
-            </thead>
-
-            <tbody>
-
-                @foreach ($data_penilaian as $index => $penilaian)
-
-                    <tr>
-                        <td>{{ $index + 1 }}</td>
-                        <td>{{ $penilaian->nama_aparatur }}</td>
-                        <td>{{ $penilaian->jabatan }}</td>
-                        <td>{{ $penilaian->nilai }}</td>
-                        <td>{{ $penilaian->keterangan }}</td>
-                    </tr>
-
-                @endforeach
-
-            </tbody>
-        </table>
-
-    @endif
-
-    <h2>Statistik Penilaian</h2>
-
-    <p>Total Penilaian: {{ $totalPenilaian }}</p>
-    <p>Total Nilai: {{ $totalNilai }}</p>
-    <p>Nilai Tertinggi: {{ $nilaiTertinggi }}</p>
-    <p>Nilai Terendah: {{ $nilaiTerendah }}</p>
-    <p>Rata-rata Nilai: {{ number_format($rataRataNilai, 2) }}</p>
-
-</div>
-
 </body>
 </html>
 
@@ -4234,19 +4483,6 @@ window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
         </div>
     </div>
 @endsection
-
-
-==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\resources\views\boom.blade.php ====================
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <title>Boom Esports</title>
-</head>
-<body>
-    <h1>Halaman Boom Esports Berhasil Dipanggil dari Controller!</h1>
-</body>
-</html>
 
 
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\resources\views\home.blade.php ====================
@@ -4565,55 +4801,17 @@ Artisan::command('inspire', function () {
 <?php
 
 use Illuminate\Support\Facades\Route;
-use App\Http\Controllers\MencobaController;
-use App\Http\Controllers\PenilaianController;
 use App\Http\Controllers\BukuController;
 use App\Http\Controllers\UserController;
+use App\Http\Controllers\GoogleController;
+use App\Http\Controllers\AuthController;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Http\Request;
 
-Route::get('/login-simonika', function () {
-    return view('simonika.halaman', [
-        'title' => 'Halaman Login SIMONIKA',
-        'role' => 'Semua Pengguna',
-        'background' => '#799bd6'
-    ]);
+
+Route::get('/', function () {
+    return redirect()->route('login');
 });
-
-Route::get('/admin', function () {
-    return view('simonika.halaman', [
-        'title' => 'Dashboard Admin',
-        'role' => 'Admin',
-        'background' => '#8a2219'
-    ]);
-});
-
-Route::get('/pamong', function () {
-    return view('simonika.halaman', [
-        'title' => 'Dashboard Pamong/Dukuh',
-        'role' => 'Pamong/Dukuh',
-        'background' => '#76e596'
-    ]);
-});
-
-Route::get('/lurah', function () {
-    return view('simonika.halaman', [
-        'title' => 'Dashboard Lurah',
-        'role' => 'Lurah',
-        'background' => '#8e7757'
-    ]);
-});
-
-Route::get('/kapanewon', function () {
-    return view('simonika.halaman', [
-        'title' => 'Dashboard Kapanewon',
-        'role' => 'Kapanewon',
-        'background' => '#8872a0'
-    ]);
-});
-
-Route::get('/boom', [MencobaController::class, 'boomesport']);
-
-Route::get('/penilaian', [PenilaianController::class, 'index']);
 
 Route::middleware(['auth'])->group(function () {
     Route::get('/buku', [BukuController::class, 'index'])->name('buku.index');
@@ -4639,6 +4837,39 @@ Route::get('/home', [App\Http\Controllers\HomeController::class, 'index'])->name
 Route::get('/admin-test', function () {
     return 'Akses admin berhasil';
 })->middleware(['auth', 'admin']);
+
+Route::middleware('guest')->group(function () {
+    Route::get('/auth/google', [GoogleController::class, 'redirect'])
+        ->name('google.redirect');
+
+    Route::get('/auth/google/callback', [GoogleController::class, 'callback'])
+        ->name('google.callback');
+});
+
+Route::post('/logout-google', [AuthController::class, 'logout'])
+    ->middleware('auth')
+    ->name('logout.google');
+
+Route::post('/logout', function (Request $request) {
+    Auth::logout();
+
+    $request->session()->invalidate();
+    $request->session()->regenerateToken();
+
+    return redirect()->route('login')
+        ->with('success', 'Berhasil logout.');
+})->middleware('auth')->name('logout');
+
+Route::post('/notifications/read-all', function () {
+    Auth::user()->unreadNotifications()->update([
+        'read_at' => now(),
+    ]);
+
+    return back()->with(
+        'success',
+        'Semua notifikasi berhasil ditandai dibaca.'
+    );
+})->middleware(['auth', 'admin'])->name('notifications.read-all');
 
 
 ==================== D:\OLER\COOLYEAH DEK\SEMESTER3\PPWL\Pertemuan3\ppwa29september\tests\Feature\ExampleTest.php ====================
@@ -4774,6 +5005,7 @@ VITE_APP_NAME="${APP_NAME}"
     "require": {
         "php": "^8.2",
         "laravel/framework": "^12.0",
+        "laravel/socialite": "^5.33",
         "laravel/tinker": "^2.10.1"
     },
     "require-dev": {

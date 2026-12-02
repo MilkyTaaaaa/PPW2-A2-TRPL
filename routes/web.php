@@ -3,7 +3,11 @@
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\BukuController;
 use App\Http\Controllers\UserController;
+use App\Http\Controllers\GoogleController;
+use App\Http\Controllers\AuthController;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Http\Request;
+
 
 Route::get('/', function () {
     return redirect()->route('login');
@@ -33,3 +37,36 @@ Route::get('/home', [App\Http\Controllers\HomeController::class, 'index'])->name
 Route::get('/admin-test', function () {
     return 'Akses admin berhasil';
 })->middleware(['auth', 'admin']);
+
+Route::middleware('guest')->group(function () {
+    Route::get('/auth/google', [GoogleController::class, 'redirect'])
+        ->name('google.redirect');
+
+    Route::get('/auth/google/callback', [GoogleController::class, 'callback'])
+        ->name('google.callback');
+});
+
+Route::post('/logout-google', [AuthController::class, 'logout'])
+    ->middleware('auth')
+    ->name('logout.google');
+
+Route::post('/logout', function (Request $request) {
+    Auth::logout();
+
+    $request->session()->invalidate();
+    $request->session()->regenerateToken();
+
+    return redirect()->route('login')
+        ->with('success', 'Berhasil logout.');
+})->middleware('auth')->name('logout');
+
+Route::post('/notifications/read-all', function () {
+    Auth::user()->unreadNotifications()->update([
+        'read_at' => now(),
+    ]);
+
+    return back()->with(
+        'success',
+        'Semua notifikasi berhasil ditandai dibaca.'
+    );
+})->middleware(['auth', 'admin'])->name('notifications.read-all');

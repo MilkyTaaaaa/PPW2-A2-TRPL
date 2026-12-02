@@ -5,6 +5,10 @@ namespace App\Http\Controllers;
 use App\Models\Buku;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use App\Mail\BookAddedMail;
+use Illuminate\Support\Facades\Mail;
+use App\Notifications\NewBookNotification;
+use App\Models\User;
 
 class BukuController extends Controller
 {
@@ -37,24 +41,46 @@ class BukuController extends Controller
         return view('buku.create');
     }
 
+
     public function store(Request $request)
     {
-        // Pesan error otomatis berbahasa Indonesia dari lang/en/validation.php
         $validated = $request->validate([
             'judul'      => 'required|string|max:255',
             'penulis'    => 'required|string|max:30',
             'harga'      => 'required|numeric',
             'tgl_terbit' => 'required|date',
-            'cover'      => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048', // Validasi untuk file gambar
+            'cover'      => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
         ]);
+
         if ($request->hasFile('cover')) {
-            $validated['cover'] = $request->file('cover')->store('covers', 'public'); // Simpan file gambar ke folder 'covers' di storage/app/public
+            $validated['cover'] = $request->file('cover')
+                ->store('covers', 'public');
         }
 
-        Buku::create($validated);
+        // Simpan data buku
+        $buku = Buku::create($validated);
 
-        return redirect('/buku')->with('pesan', 'Data Buku Berhasil di Simpan');
+        // Kirim email kepada pengguna yang menambahkan buku
+        $user = $request->user();
+
+        Mail::to($user->email)->queue(
+            new BookAddedMail($buku, $user)
+        );
+
+        // Kirim notifikasi ke Admin
+        $admin = User::where('level', 'admin')->first();
+
+        if ($admin) {
+            $admin->notify(
+                (new NewBookNotification($buku, $user))
+                    ->delay(now()->addSeconds(15)) // Menunda pengiriman notifikasi selama 5 detik
+            );
+        }
+
+        return redirect('/buku')->with('pesan',
+            'Data Buku Berhasil di Simpan');
     }
+
 
     public function edit($id)
     {
