@@ -11,10 +11,12 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Schema::create('perumahan', function (Blueprint $table) {
-            $table->increments('id_perumahan');
-            $table->integer('luas_perumahan');
-            $table->integer('harga_perumahan');
+        Schema::create('notifications', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->string('type');
+            $table->morphs('notifiable');
+            $table->text('data');
+            $table->timestamp('read_at')->nullable();
             $table->timestamps();
         });
     }
@@ -24,6 +26,6 @@ return new class extends Migration
      */
     public function down(): void
     {
-        Schema::dropIfExists('perumahan');
+        Schema::dropIfExists('notifications');
     }
 };

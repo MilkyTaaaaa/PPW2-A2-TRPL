@@ -13,5 +13,14 @@ class Buku extends Model
         'penulis',
         'harga',
         'tgl_terbit',
+        'cover',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'harga' => 'integer',
+            'tgl_terbit' => 'date',
+        ];
+    }
 }

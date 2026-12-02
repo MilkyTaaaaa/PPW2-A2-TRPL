@@ -1,62 +1,72 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
-use App\Http\Controllers\MencobaController;
-use App\Http\Controllers\PenilaianController;
 use App\Http\Controllers\BukuController;
+use App\Http\Controllers\UserController;
+use App\Http\Controllers\GoogleController;
+use App\Http\Controllers\AuthController;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Http\Request;
 
-Route::get('/login', function () {
-    return view('simonika.halaman', [
-        'title' => 'Halaman Login SIMONIKA',
-        'role' => 'Semua Pengguna',
-        'background' => '#799bd6'
-    ]);
+
+Route::get('/', function () {
+    return redirect()->route('login');
 });
 
-Route::get('/admin', function () {
-    return view('simonika.halaman', [
-        'title' => 'Dashboard Admin',
-        'role' => 'Admin',
-        'background' => '#8a2219'
-    ]);
+Route::middleware(['auth'])->group(function () {
+    Route::get('/buku', [BukuController::class, 'index'])->name('buku.index');
+    Route::get('/buku/search', [BukuController::class, 'search'])->name('buku.search');
+    Route::get('/buku/create', [BukuController::class, 'create'])->name('buku.create');
+    Route::post('/buku', [BukuController::class, 'store'])->name('buku.store');
+    Route::delete('/buku/{id}', [BukuController::class, 'destroy'])->name('buku.destroy');
+    Route::get('/buku/{id}/edit', [BukuController::class, 'edit'])->name('buku.edit');
+    Route::put('/buku/{id}', [BukuController::class, 'update'])->name('buku.update');
 });
 
-Route::get('/pamong', function () {
-    return view('simonika.halaman', [
-        'title' => 'Dashboard Pamong/Dukuh',
-        'role' => 'Pamong/Dukuh',
-        'background' => '#76e596'
-    ]);
+Route::middleware(['auth', 'admin'])->group(function () {
+    Route::resource('users', UserController::class)->except(['show']);
 });
 
-Route::get('/lurah', function () {
-    return view('simonika.halaman', [
-        'title' => 'Dashboard Lurah',
-        'role' => 'Lurah',
-        'background' => '#8e7757'
-    ]);
+Auth::routes([
+    //'register' => false, // Disable registration route
+    //'reset' => false, // Disable password reset route
+]);
+
+Route::get('/home', [App\Http\Controllers\HomeController::class, 'index'])->name('home');
+
+Route::get('/admin-test', function () {
+    return 'Akses admin berhasil';
+})->middleware(['auth', 'admin']);
+
+Route::middleware('guest')->group(function () {
+    Route::get('/auth/google', [GoogleController::class, 'redirect'])
+        ->name('google.redirect');
+
+    Route::get('/auth/google/callback', [GoogleController::class, 'callback'])
+        ->name('google.callback');
 });
 
-Route::get('/kapanewon', function () {
-    return view('simonika.halaman', [
-        'title' => 'Dashboard Kapanewon',
-        'role' => 'Kapanewon',
-        'background' => '#8872a0'
+Route::post('/logout-google', [AuthController::class, 'logout'])
+    ->middleware('auth')
+    ->name('logout.google');
+
+Route::post('/logout', function (Request $request) {
+    Auth::logout();
+
+    $request->session()->invalidate();
+    $request->session()->regenerateToken();
+
+    return redirect()->route('login')
+        ->with('success', 'Berhasil logout.');
+})->middleware('auth')->name('logout');
+
+Route::post('/notifications/read-all', function () {
+    Auth::user()->unreadNotifications()->update([
+        'read_at' => now(),
     ]);
-});
 
-Route::get('/boom', [MencobaController::class, 'boomesport']);
-
-Route::get('/penilaian', [PenilaianController::class, 'index']);
-
-Route::get('/buku', [BukuController::class, 'index'])->name('buku.index');
-
-Route::get('buku/create', [BukuController::class, 'create'])->name('buku.create');
-
-Route::post('/buku', [BukuController::class, 'store'])->name('buku.store');
-
-Route::delete('/buku/{id}', [BukuController::class, 'destroy'])->name('buku.destroy');
-
-Route::get('/buku/{id}/edit', [BukuController::class, 'edit'])->name('buku.edit');
-
-Route::put('/buku/{id}', [BukuController::class, 'update'])->name('buku.update'); 
+    return back()->with(
+        'success',
+        'Semua notifikasi berhasil ditandai dibaca.'
+    );
+})->middleware(['auth', 'admin'])->name('notifications.read-all');
